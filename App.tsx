@@ -45,18 +45,15 @@ import { asBlob } from 'html-docx-js-typescript';
 import MarkdownIt from 'markdown-it';
 import { GEMINI_MODELS, AGENT_PLATFORM_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_AGENT_PLATFORM_MODEL, AiProvider } from './constants';
 import { MATRIX_TEMPLATES } from './services/matrixTemplates';
-import { validateAccount, Account } from './data/accounts';
-import { FileStack, ArrowRight, ArrowLeft, RotateCcw, FileText, Download, AlertCircle, Upload, Clock, Check, ChevronDown, ChevronRight, Filter, FileUp, Settings, Key, ExternalLink, Sun, Moon, X, Paperclip, Trash2, BookOpen, LogIn, Lock, User, Gift, Phone, Shield, Copy, Shuffle, Sparkles, Layers, Zap, History, Save, Eye } from 'lucide-react';
+import { LockScreen } from './components/LockScreen';
+import { taodethiAuthService, TaodethiAuthSnapshot } from './services/taodethiAuthService';
+import { FileStack, ArrowRight, ArrowLeft, RotateCcw, FileText, Download, AlertCircle, Upload, Clock, Check, ChevronDown, ChevronRight, Filter, FileUp, Settings, Key, ExternalLink, Sun, Moon, X, Paperclip, Trash2, BookOpen, LogOut, User, Shield, Copy, Shuffle, Sparkles, Layers, Zap, History, Save, Eye } from 'lucide-react';
 
 const mdParser = new MarkdownIt({
   html: true,
   breaks: true, // Chuyển đổi ký tự xuống dòng thành thẻ <br>
   linkify: true
 });
-
-/** Tổng số lượt dùng thử cho khách chưa đăng nhập, dùng chung cho mọi tính năng */
-const TRIAL_LIMIT = 5;
-const TRIAL_COUNT_KEY = 'examcraft_trial_count';
 
 const App: React.FC = () => {
   const [currentStep, setCurrentStep] = useState<AppStep>(AppStep.INPUT);
@@ -95,27 +92,14 @@ const App: React.FC = () => {
     localStorage.setItem('examcraft_dark_mode', String(darkMode));
   }, [darkMode]);
 
-  // -- Auth State --
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    return localStorage.getItem('examcraft_auth') === 'true';
-  });
-  // Khách chưa đăng nhập được dùng thử TRIAL_LIMIT lượt; số lượt đã dùng lưu trong trình duyệt
-  const [trialCount, setTrialCount] = useState<number>(() => {
-    const saved = parseInt(localStorage.getItem(TRIAL_COUNT_KEY) || '', 10);
-    if (Number.isFinite(saved) && saved >= 0) return saved;
-    // Bản cũ chỉ lưu "đã dùng thử" (1 lượt) → tính là đã dùng 1 lượt
-    return localStorage.getItem('examcraft_trial_used') === 'true' ? 1 : 0;
-  });
-  const trialsLeft = Math.max(0, TRIAL_LIMIT - trialCount);
-  const trialUsed = trialsLeft === 0;
-  const [showLoginModal, setShowLoginModal] = useState(false);
-  const [loginUsername, setLoginUsername] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [loginError, setLoginError] = useState('');
-  const [loggedInUser, setLoggedInUser] = useState<Account | null>(() => {
-    const saved = localStorage.getItem('examcraft_user');
-    return saved ? JSON.parse(saved) : null;
-  });
+  // -- Auth, License & Single-Session State (Firebase Google/Email + SePay QR + Legacy Accounts) --
+  const [authSnap, setAuthSnap] = useState<TaodethiAuthSnapshot>(() => taodethiAuthService.getSnapshot());
+  const isAuthenticated = authSnap.unlocked;
+  const checkingAuth = !authSnap.ready;
+
+  useEffect(() => {
+    return taodethiAuthService.subscribe(setAuthSnap);
+  }, []);
 
   // -- Provider & Selected Model State --
   const [provider, setProviderState] = useState<AiProvider>(getAiProvider());
@@ -255,57 +239,24 @@ const App: React.FC = () => {
   };
 
   // --- Auth Handlers ---
-  const handleLogin = () => {
-    const account = validateAccount(loginUsername, loginPassword);
-    if (account) {
-      setIsAuthenticated(true);
-      setLoggedInUser(account);
-      setShowLoginModal(false);
-      setLoginError('');
-      setLoginUsername('');
-      setLoginPassword('');
-      localStorage.setItem('examcraft_auth', 'true');
-      localStorage.setItem('examcraft_user', JSON.stringify(account));
-    } else {
-      setLoginError('Sai tên đăng nhập hoặc mật khẩu!');
-    }
+  const handleLogout = async () => {
+    if (!confirm('Bạn có chắc muốn đăng xuất tài khoản khỏi thiết bị này?')) return;
+    await taodethiAuthService.signOut();
   };
 
-  const handleLogout = () => {
-    setIsAuthenticated(false);
-    setLoggedInUser(null);
-    localStorage.removeItem('examcraft_auth');
-    localStorage.removeItem('examcraft_user');
-  };
-
-  /**
-   * Kiểm tra quyền sử dụng: đã đăng nhập HOẶC chưa hết lượt thử
-   * Trả về true nếu được phép, false nếu cần đăng nhập
-   */
   // Trộn đề không cần API key; các chế độ AI yêu cầu có key (hoặc Server Proxy trên Vercel)
   useEffect(() => {
     if (
+      isAuthenticated &&
       (appMode === 'cv7991' || appMode === 'similar' || appMode === 'variants') &&
       !canUseAi &&
       (provider === 'agent-platform' || serverProxy.checked)
     ) {
       setShowApiKeyModal(true);
     }
-  }, [appMode, canUseAi, provider, serverProxy.checked]);
+  }, [isAuthenticated, appMode, canUseAi, provider, serverProxy.checked]);
 
-  const checkAuthOrTrial = (): boolean => {
-    if (isAuthenticated) return true;
-    if (trialsLeft > 0) {
-      // Trừ 1 lượt thử
-      const next = trialCount + 1;
-      setTrialCount(next);
-      localStorage.setItem(TRIAL_COUNT_KEY, String(next));
-      return true;
-    }
-    // Hết lượt → hiện popup đăng nhập
-    setShowLoginModal(true);
-    return false;
-  };
+  const checkAuthOrTrial = (): boolean => isAuthenticated;
 
   // --- API Key Handlers ---
   const handleSaveApiSettings = (savedKey: string, savedModel: string, savedProvider: AiProvider) => {
@@ -2312,6 +2263,19 @@ const App: React.FC = () => {
     }
   }
 
+  if (checkingAuth) {
+    return (
+      <div className="h-screen w-screen bg-gradient-to-br from-emerald-50 via-white to-cyan-50 flex flex-col items-center justify-center gap-3 text-emerald-700">
+        <div className="w-9 h-9 border-4 border-emerald-200 border-t-emerald-600 rounded-full animate-spin" />
+        <p className="text-sm font-medium">Đang kiểm tra trạng thái đăng nhập...</p>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <LockScreen auth={authSnap} />;
+  }
+
   return (
     <div className="h-screen w-full flex flex-col bg-app-gradient font-sans text-black overflow-hidden">
 
@@ -2400,121 +2364,6 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {/* Login Modal */}
-      {showLoginModal && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-md z-[60] flex items-center justify-center p-4" onClick={() => setShowLoginModal(false)}>
-          <div className="modal-elevated max-w-md w-full p-0 overflow-hidden" onClick={(e) => e.stopPropagation()}>
-            {/* Header */}
-            <div style={{ background: 'linear-gradient(135deg, #0d9488 0%, #0f766e 50%, #115e59 100%)' }} className="p-6 text-white relative overflow-hidden">
-              <div style={{ position: 'absolute', top: '-20px', right: '-20px', width: '120px', height: '120px', background: 'rgba(255,255,255,0.08)', borderRadius: '50%' }} />
-              <div style={{ position: 'absolute', bottom: '-30px', left: '-10px', width: '80px', height: '80px', background: 'rgba(255,255,255,0.05)', borderRadius: '50%' }} />
-              <div className="flex items-center gap-3 mb-3 relative">
-                <div className="w-12 h-12 rounded-xl flex items-center justify-center" style={{ background: 'rgba(255,255,255,0.15)', backdropFilter: 'blur(10px)' }}>
-                  <Lock className="w-6 h-6" />
-                </div>
-                <div>
-                  <h2 className="text-xl font-bold">Đăng nhập để tiếp tục</h2>
-                  <p className="text-sm text-teal-100">{trialUsed ? 'Bạn đã hết lượt dùng thử miễn phí' : `Bạn còn ${trialsLeft} lượt dùng thử miễn phí`}</p>
-                </div>
-              </div>
-              <button onClick={() => setShowLoginModal(false)} className="absolute top-4 right-4 p-1.5 rounded-lg hover:bg-white/10 transition-colors">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Login Form */}
-            <div className="p-6 space-y-4">
-              {loginError && (
-                <div className="flex items-center gap-2 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  {loginError}
-                </div>
-              )}
-
-              <div>
-                <label className="text-sm font-semibold text-teal-700 mb-1.5 block flex items-center gap-1.5">
-                  <User className="w-3.5 h-3.5" /> Tên đăng nhập
-                </label>
-                <input
-                  type="text"
-                  value={loginUsername}
-                  onChange={(e) => { setLoginUsername(e.target.value); setLoginError(''); }}
-                  onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
-                  placeholder="Nhập tên đăng nhập..."
-                  className="w-full p-3 input-elevated focus:ring-2 focus:ring-primary outline-none text-sm"
-                  autoFocus
-                />
-              </div>
-
-              <div>
-                <label className="text-sm font-semibold text-teal-700 mb-1.5 block flex items-center gap-1.5">
-                  <Key className="w-3.5 h-3.5" /> Mật khẩu
-                </label>
-                <input
-                  type="password"
-                  value={loginPassword}
-                  onChange={(e) => { setLoginPassword(e.target.value); setLoginError(''); }}
-                  onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
-                  placeholder="Nhập mật khẩu..."
-                  className="w-full p-3 input-elevated focus:ring-2 focus:ring-primary outline-none text-sm"
-                />
-              </div>
-
-              <button
-                onClick={handleLogin}
-                disabled={!loginUsername.trim() || !loginPassword.trim()}
-                className="w-full py-3 rounded-xl font-bold text-white transition-all flex items-center justify-center gap-2 text-sm"
-                style={{
-                  background: (!loginUsername.trim() || !loginPassword.trim()) ? '#94a3b8' : 'linear-gradient(135deg, #0d9488 0%, #0f766e 100%)',
-                  cursor: (!loginUsername.trim() || !loginPassword.trim()) ? 'not-allowed' : 'pointer',
-                  boxShadow: (!loginUsername.trim() || !loginPassword.trim()) ? 'none' : '0 4px 14px rgba(13, 148, 136, 0.4)',
-                }}
-              >
-                <LogIn className="w-4 h-4" />
-                Đăng nhập
-              </button>
-            </div>
-
-            {/* Contact Info */}
-            <div style={{ background: 'linear-gradient(135deg, #f0fdfa 0%, #ecfdf5 50%, #f0f9ff 100%)' }} className="p-5 border-t border-teal-100">
-              <div className="space-y-3">
-                <div className="flex items-start gap-3 p-3 bg-white rounded-xl border border-teal-100 shadow-sm">
-                  <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center shrink-0">
-                    <Phone className="w-5 h-5 text-blue-600" />
-                  </div>
-                  <div>
-                    <p className="text-sm font-bold text-teal-800">Liên hệ Zalo để mua tài khoản</p>
-                    <a href="https://zalo.me/0348296773" target="_blank" rel="noopener noreferrer" className="text-lg font-bold text-blue-600 hover:underline">0348296773</a>
-                  </div>
-                </div>
-
-                <div className="flex items-start gap-3 p-3 bg-white rounded-xl border border-teal-100 shadow-sm">
-                  <div className="w-10 h-10 rounded-lg bg-emerald-50 flex items-center justify-center shrink-0">
-                    <Shield className="w-5 h-5 text-emerald-600" />
-                  </div>
-                  <div>
-                    <p className="text-sm font-bold text-teal-800">Phí: <span className="text-emerald-600">199.000đ</span> — Sử dụng không giới hạn thời gian</p>
-                    <p className="text-xs text-slate-500">Ủng hộ tác giả để duy trì và phát triển ứng dụng ❤️</p>
-                  </div>
-                </div>
-
-                <div className="flex items-start gap-3 p-3 bg-white rounded-xl border border-amber-100 shadow-sm" style={{ background: 'linear-gradient(135deg, #fffbeb, #fef3c7)' }}>
-                  <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center shrink-0">
-                    <Gift className="w-5 h-5 text-amber-600" />
-                  </div>
-                  <div>
-                    <p className="text-sm font-bold text-amber-800">🎁 TẶNG KÈM APP TẠO ĐỀ THI TOÀN NĂNG!</p>
-                    <a href="https://taodethitoannang.vercel.app" target="_blank" rel="noopener noreferrer" className="text-xs text-amber-700 hover:underline font-medium flex items-center gap-1">
-                      <ExternalLink className="w-3 h-3" /> taodethitoannang.vercel.app
-                    </a>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Settings Modal (Multi-Key Pool + Model + Server Proxy) */}
       <ApiKeyModal
         isOpen={showApiKeyModal}
@@ -2541,30 +2390,24 @@ const App: React.FC = () => {
           </div>
           <div className="flex items-center gap-2">
             {/* Auth Status Badge */}
-            {isAuthenticated && loggedInUser ? (
-              <div className="flex items-center gap-2">
-                <span className="text-xs bg-emerald-100 text-emerald-700 px-2.5 py-1 rounded-full font-medium flex items-center gap-1">
-                  <Shield className="w-3 h-3" /> {loggedInUser.name}
-                </span>
-                <button onClick={handleLogout} className="text-xs text-slate-400 hover:text-red-500 transition-colors px-1.5 py-1 rounded" title="Đăng xuất">Đăng xuất</button>
-              </div>
-            ) : (
-              <button
-                onClick={() => setShowLoginModal(true)}
-                className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-full font-medium transition-all cursor-pointer"
-                style={{
-                  background: trialUsed
-                    ? 'linear-gradient(135deg, #fef3c7, #fde68a)'
-                    : 'linear-gradient(135deg, #d1fae5, #a7f3d0)',
-                  color: trialUsed ? '#92400e' : '#065f46',
-                  border: trialUsed ? '1px solid #fcd34d' : '1px solid #6ee7b7',
-                }}
-                title="Nhấn để đăng nhập"
+            <div className="flex items-center gap-1.5 px-2.5 py-1 bg-white/80 rounded-xl border border-teal-200/80 shadow-sm">
+              <Shield className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span
+                className="text-xs font-medium text-slate-700 max-w-[150px] truncate hidden md:inline"
+                title={authSnap.displayLabel}
               >
-                <LogIn className="w-3 h-3" />
-                {trialUsed ? 'Hết lượt thử · Đăng nhập' : `🎁 Còn ${trialsLeft} lượt thử miễn phí · Đăng nhập`}
+                {authSnap.displayLabel || 'Tài khoản'}
+              </span>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors px-2 py-1 rounded-lg"
+                title="Đăng xuất tài khoản"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Đăng xuất</span>
               </button>
-            )}
+            </div>
           </div>
           <div className="flex items-center gap-2" style={{ marginLeft: '8px' }}>
 
@@ -2787,37 +2630,6 @@ const App: React.FC = () => {
                 </div>
 
               </div>
-
-              {/* Login Section on Home Page */}
-              {!isAuthenticated && (
-                <div className="mt-10 max-w-md w-full animate-fade-in-up" style={{ animationDelay: '0.4s' }}>
-                  <div className="card-elevated p-6 text-center">
-                    <div className="w-14 h-14 mx-auto rounded-2xl flex items-center justify-center mb-4" style={{ background: 'linear-gradient(135deg, #0d9488 0%, #0f766e 100%)' }}>
-                      <LogIn className="w-7 h-7 text-white" />
-                    </div>
-                    <h3 className="text-lg font-bold text-teal-800 mb-1">Đăng nhập tài khoản</h3>
-                    <p className="text-sm text-slate-500 mb-4">
-                      {trialUsed
-                        ? 'Bạn đã hết lượt dùng thử. Đăng nhập để sử dụng không giới hạn.'
-                        : `Đăng nhập ngay hoặc dùng thử miễn phí (còn ${trialsLeft}/${TRIAL_LIMIT} lượt).`}
-                    </p>
-                    <button
-                      onClick={() => setShowLoginModal(true)}
-                      className="w-full py-3 rounded-xl font-bold text-white transition-all flex items-center justify-center gap-2 text-sm hover:shadow-lg"
-                      style={{
-                        background: 'linear-gradient(135deg, #0d9488 0%, #0f766e 100%)',
-                        boxShadow: '0 4px 14px rgba(13, 148, 136, 0.3)',
-                      }}
-                    >
-                      <LogIn className="w-4 h-4" />
-                      Đăng nhập
-                    </button>
-                    <p className="text-xs text-slate-400 mt-3">
-                      Liên hệ Zalo <a href="https://zalo.me/0348296773" target="_blank" rel="noopener noreferrer" className="text-blue-500 font-semibold hover:underline">0348296773</a> để mua tài khoản
-                    </p>
-                  </div>
-                </div>
-              )}
             </div>
           </div>
         )}
